@@ -1,0 +1,34 @@
+mod storage;
+mod oauth;
+mod secrets;
+mod discord_bot;
+
+use storage::CacheStore;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .manage(CacheStore::default())
+        .setup(|app| {
+            storage::initialize_storage(app.handle())
+                .map_err(std::io::Error::other)?;
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            storage::init_storage,
+            storage::cache_message,
+            storage::cached_messages,
+            storage::clear_cache
+            ,oauth::oauth_exchange_code
+            ,secrets::save_bot_token
+            ,secrets::has_bot_token
+            ,secrets::delete_bot_token
+            ,discord_bot::discord_list_servers
+            ,discord_bot::discord_list_channels
+            ,discord_bot::discord_list_messages
+            ,discord_bot::discord_send_message
+            ,discord_bot::discord_gateway_connect
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running REcord");
+}
