@@ -1,48 +1,74 @@
 import type { Channel, Message, Server } from '../types/chat';
-import { mockProvider } from '../services/mockProvider';
 import { loadSettings, saveSettings, type PerformanceMode } from '../services/settings';
 import { applyTheme, importTheme, themes, type RecordTheme } from '../themes/themes';
 import { cacheMessage, loadCachedMessages } from '../services/storage';
 import { getLocale, setLocale, type Locale } from '../i18n/i18n.svelte';
+import { hasBotToken } from '../services/secrets';
+import { discordBotProvider } from '../services/discordProvider';
 
-export const servers: Server[] = [
-  { id: 'mock-home', name: 'Дом', icon: 'Д', unreadCount: 0 },
-  { id: 'mock-lab', name: 'Лаборатория', icon: 'Л', unreadCount: 3 },
-  { id: 'mock-art', name: 'Творчество', icon: 'Т', unreadCount: 0 },
-];
-
-export const channels: Channel[] = [
-  { id: 'general', name: 'общий', kind: 'text', unreadCount: 0 },
-  { id: 'ideas', name: 'идеи', kind: 'text', unreadCount: 2 },
-  { id: 'lounge', name: 'Гостиная', kind: 'voice', unreadCount: 0 },
-];
+export const servers: Server[] = [];
+export const channels: Channel[] = [];
 
 export function createAppStore() {
-  let activeServerId = $state('mock-home');
-  let activeChannelId = $state('general');
+  let provider = $state<'discord-bot'>('discord-bot');
+  let providerError = $state('');
+  let availableServers = $state<Server[]>(servers);
+  let activeServerId = $state('');
+  let activeChannelId = $state('');
+  let serverChannels = $state<Record<string, Channel[]>>({});
   let draft = $state('');
   let perfMode = $state<PerformanceMode>(loadSettings().performanceMode);
   const initialSettings = loadSettings();
   const initialTheme = themes.find((item) => item.id === initialSettings.themeId) ?? themes[0];
   let theme = $state<RecordTheme>(initialTheme);
   applyTheme(initialTheme);
-  let messages = $state<Message[]>([
-    { id: 'welcome', author: 'REcord', initials: 'R', body: 'Добро пожаловать в MockProvider. Здесь можно безопасно проверить интерфейс без подключения к Discord.', timestamp: 'сегодня в 18:40', accent: 'violet' },
-    { id: 'design', author: 'Алиса', initials: 'А', body: 'Стекло выглядит мягко. В режиме экономии эффект можно отключить одним переключателем.', timestamp: 'сегодня в 18:42', accent: 'blue' },
-  ]);
+  let messages = $state<Message[]>([]);
 
-  async function hydrateMessages(channelId: string) {
-    const cached = await loadCachedMessages(channelId);
-    if (cached.length > 0) messages = cached;
+  async function loadDiscordData() {
+    providerError = '';
+    if (!(await hasBotToken())) { providerError = 'Сохраните bot token, чтобы загрузить данные Discord.'; return; }
+    const remoteServers = await discordBotProvider.listServers();
+    if (remoteServers.length === 0) { providerError = 'Бот не видит серверы. Проверьте, что он добавлен на сервер.'; return; }
+    provider = 'discord-bot';
+    availableServers = remoteServers;
+    const firstServer = remoteServers[0];
+    activeServerId = firstServer.id;
+    const remoteChannels = await discordBotProvider.listChannels(firstServer.id);
+    serverChannels = { [firstServer.id]: remoteChannels };
+    const firstChannel = remoteChannels.find((channel) => channel.kind === 'text');
+    if (firstChannel) {
+      activeChannelId = firstChannel.id;
+      messages = await discordBotProvider.listMessages(firstChannel.id);
+    } else {
+      providerError = 'На выбранном сервере нет доступного текстового канала.';
+    }
   }
 
-  void hydrateMessages('general');
+  void loadDiscordData().catch((error) => { providerError = error instanceof Error ? error.message : String(error); });
 
-  const activeServer = $derived(servers.find((server) => server.id === activeServerId) ?? servers[0]);
-  const activeChannel = $derived(channels.find((channel) => channel.id === activeChannelId) ?? channels[0]);
+  async function hydrateMessages(channelId: string) {
+    messages = await discordBotProvider.listMessages(channelId);
+  }
+
+
+  const activeServer = $derived(availableServers.find((server) => server.id === activeServerId) ?? { id: '', name: 'Discord', icon: 'D', unreadCount: 0 });
+  const activeChannels = $derived(serverChannels[activeServerId] ?? channels);
+  const activeChannel = $derived(activeChannels.find((channel) => channel.id === activeChannelId) ?? activeChannels.find((channel) => channel.kind !== 'category') ?? { id: '', name: 'Канал', kind: 'text', unreadCount: 0 });
 
   function persistSettings() {
     saveSettings({ schemaVersion: 1, performanceMode: perfMode, locale: getLocale(), notificationsEnabled: true, themeId: theme.id });
+  }
+
+  async function selectServer(value: string) {
+    activeServerId = value;
+    if (provider === 'discord-bot' && !serverChannels[value]) {
+      serverChannels[value] = await discordBotProvider.listChannels(value);
+    }
+    const next = (serverChannels[value] ?? []).find((channel) => channel.kind === 'text');
+    if (next) {
+      activeChannelId = next.id;
+      messages = provider === 'discord-bot' ? await discordBotProvider.listMessages(next.id) : messages;
+    }
   }
 
   async function importThemeFile(file: File) {
@@ -55,13 +81,18 @@ export function createAppStore() {
   async function sendMessage() {
     const body = draft.trim();
     if (!body) return;
-    messages.push(await mockProvider.sendMessage(activeChannelId, body));
+    const sent = await discordBotProvider.sendMessage(activeChannelId, body);
+    messages.push(sent);
     void cacheMessage(activeChannelId, messages[messages.length - 1]);
     persistSettings();
     draft = '';
   }
 
   return {
+    get servers() { return availableServers; },
+    refreshDiscordData: async () => { try { await loadDiscordData(); } catch (error) { providerError = error instanceof Error ? error.message : String(error); throw error; } },
+    get providerName() { return 'Discord bot'; },
+    get providerError() { return providerError; },
     get theme() { return theme; },
     get locale() { return getLocale(); },
     setLocale(value: Locale) { setLocale(value); },
@@ -70,9 +101,11 @@ export function createAppStore() {
     get activeServer() { return activeServer; },
     get activeChannel() { return activeChannel; },
     get activeServerId() { return activeServerId; },
-    set activeServerId(value: string) { activeServerId = value; },
+    set activeServerId(value: string) { void selectServer(value); },
+    selectServer,
+    get channels() { return activeChannels; },
     get activeChannelId() { return activeChannelId; },
-    set activeChannelId(value: string) { activeChannelId = value; void hydrateMessages(value); },
+    set activeChannelId(value: string) { activeChannelId = value; void hydrateMessages(value).catch((error) => { providerError = error instanceof Error ? error.message : String(error); }); },
     get draft() { return draft; },
     set draft(value: string) { draft = value; },
     get perfMode() { return perfMode; },
