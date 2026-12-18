@@ -1,18 +1,23 @@
 use futures_util::{SinkExt, StreamExt};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+use tokio::sync::Mutex;
 use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
 
 use crate::secrets;
 
 const API_BASE: &str = "https://discord.com/api/v10";
 const GATEWAY_URL: &str = "wss://gateway.discord.gg/?v=10&encoding=json";
+const USER_AGENT: &str = "REcord/0.1 (+https://github.com/Saveliy83/REcord)";
 
 #[derive(Debug, Serialize)]
 pub struct DiscordServer { pub id: String, pub name: String, pub icon: Option<String> }
 
 #[derive(Debug, Serialize)]
-pub struct DiscordChannel { pub id: String, pub name: String, pub kind: u8, pub parent_id: Option<String> }
+pub struct DiscordChannel { pub id: String, pub name: String, pub kind: u8, pub parent_id: Option<String>, pub position: i32 }
 
 #[derive(Debug, Serialize)]
 pub struct DiscordMessage { pub id: String, pub channel_id: String, pub author: String, pub body: String, pub timestamp: String }
@@ -21,7 +26,7 @@ pub struct DiscordMessage { pub id: String, pub channel_id: String, pub author: 
 struct ApiServer { id: String, name: String, icon: Option<String> }
 
 #[derive(Debug, Deserialize)]
-struct ApiChannel { id: String, name: String, #[serde(rename = "type")] kind: u8, parent_id: Option<String> }
+struct ApiChannel { id: String, name: String, #[serde(rename = "type")] kind: u8, parent_id: Option<String>, position: i32 }
 
 #[derive(Debug, Deserialize)]
 struct ApiUser { username: String }
@@ -29,16 +34,92 @@ struct ApiUser { username: String }
 #[derive(Debug, Deserialize)]
 struct ApiMessage { id: String, channel_id: String, author: ApiUser, content: String, timestamp: String }
 
+#[derive(Debug, Deserialize)]
+struct GatewayHello { op: u8, d: GatewayHelloData }
+
+#[derive(Debug, Deserialize)]
+struct GatewayHelloData { heartbeat_interval: u64 }
+
+#[derive(Debug, Deserialize)]
+struct RateLimitBody { retry_after: Option<f64>, global: Option<bool> }
+
+#[derive(Clone, Default)]
+struct RateLimitManager { routes: Arc<Mutex<HashMap<String, tokio::time::Instant>>> }
+
+impl RateLimitManager {
+    async fn wait(&self, route: &str) {
+        let until = self.routes.lock().await.get(route).copied();
+        if let Some(until) = until {
+            let now = tokio::time::Instant::now();
+            if until > now { tokio::time::sleep(until - now).await; }
+        }
+    }
+    async fn delay(&self, route: &str, seconds: f64) {
+        self.routes.lock().await.insert(route.to_string(), tokio::time::Instant::now() + Duration::from_secs_f64(seconds.max(0.0)));
+    }
+
+    async fn apply_headers(&self, route: &str, headers: &reqwest::header::HeaderMap) {
+        let remaining = headers.get("x-ratelimit-remaining").and_then(|value| value.to_str().ok());
+        if remaining != Some("0") { return; }
+        let seconds = headers.get("x-ratelimit-reset-after")
+            .or_else(|| headers.get("retry-after"))
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<f64>().ok());
+        if let Some(seconds) = seconds { self.delay(route, seconds).await; }
+    }
+}
+
+static RATE_LIMITS: OnceLock<RateLimitManager> = OnceLock::new();
+
+fn rate_limits() -> &'static RateLimitManager {
+    RATE_LIMITS.get_or_init(RateLimitManager::default)
+}
+
 #[derive(Debug, Serialize)]
 struct SendMessage<'a> { content: &'a str }
 
-fn client() -> Result<(Client, String), String> { Ok((Client::new(), secrets::read_bot_token()?)) }
+fn client() -> Result<(Client, String), String> {
+    let client = Client::builder().user_agent(USER_AGENT).build().map_err(|error| error.to_string())?;
+    let token = secrets::read_bot_token()?;
+    if token.trim().is_empty() || token.to_ascii_lowercase().starts_with("bot ") {
+        return Err("Некорректный bot token. Сохраните значение без префикса Bot".to_string());
+    }
+    Ok((client, token))
+}
 
-async fn get<T: for<'de> Deserialize<'de>>(path: &str) -> Result<T, String> {
+async fn request<T: for<'de> Deserialize<'de>>(method: reqwest::Method, path: &str, body: Option<serde_json::Value>) -> Result<T, String> {
     let (client, token) = client()?;
-    let response = client.get(format!("{API_BASE}{path}")).header("Authorization", format!("Bot {token}")).send().await.map_err(|error| error.to_string())?;
+    let manager = rate_limits();
+    manager.wait("__global__").await;
+    manager.wait(path).await;
+    let send = |method: reqwest::Method, body: Option<serde_json::Value>| async {
+        let mut request = client.request(method, format!("{API_BASE}{path}")).header("Authorization", format!("Bot {token}"));
+        if let Some(body) = body { request = request.json(&body); }
+        request.send().await
+    };
+    let mut response = send(method.clone(), body.clone()).await.map_err(|error| error.to_string())?;
+    manager.apply_headers(path, response.headers()).await;
+    if response.status().as_u16() == 429 {
+        let fallback = response.headers().get("retry-after").and_then(|value| value.to_str().ok()).and_then(|value| value.parse::<f64>().ok()).unwrap_or(1.0);
+        let header_global = response.headers().get("x-ratelimit-global").and_then(|value| value.to_str().ok()).map(|value| value == "true").unwrap_or(false);
+        let payload = response.json::<RateLimitBody>().await.unwrap_or(RateLimitBody { retry_after: None, global: None });
+        let seconds = payload.retry_after.unwrap_or(fallback);
+        let key = if payload.global.unwrap_or(header_global) { "__global__" } else { path };
+        manager.delay(key, seconds).await;
+        tokio::time::sleep(Duration::from_secs_f64(seconds.max(0.0))).await;
+        if key == "__global__" {
+            manager.wait("__global__").await;
+        } else {
+            manager.wait(path).await;
+        }
+        response = send(method, body).await.map_err(|error| error.to_string())?;
+    }
     if !response.status().is_success() { return Err(format!("Discord REST request failed with HTTP {}", response.status())); }
     response.json().await.map_err(|error| error.to_string())
+}
+
+async fn get<T: for<'de> Deserialize<'de>>(path: &str) -> Result<T, String> {
+    request(reqwest::Method::GET, path, None).await
 }
 
 #[tauri::command]
@@ -48,7 +129,9 @@ pub async fn discord_list_servers() -> Result<Vec<DiscordServer>, String> {
 
 #[tauri::command]
 pub async fn discord_list_channels(server_id: String) -> Result<Vec<DiscordChannel>, String> {
-    Ok(get::<Vec<ApiChannel>>(&format!("/guilds/{server_id}/channels")).await?.into_iter().map(|item| DiscordChannel { id: item.id, name: item.name, kind: item.kind, parent_id: item.parent_id }).collect())
+    let mut channels = get::<Vec<ApiChannel>>(&format!("/guilds/{server_id}/channels")).await?.into_iter().map(|item| DiscordChannel { id: item.id, name: item.name, kind: item.kind, parent_id: item.parent_id, position: item.position }).collect::<Vec<_>>();
+    channels.sort_by_key(|channel| (channel.parent_id.is_some(), channel.position));
+    Ok(channels)
 }
 
 #[tauri::command]
@@ -59,20 +142,90 @@ pub async fn discord_list_messages(channel_id: String, limit: Option<u8>) -> Res
 
 #[tauri::command]
 pub async fn discord_send_message(channel_id: String, content: String) -> Result<DiscordMessage, String> {
-    let (client, token) = client()?;
-    let response = client.post(format!("{API_BASE}/channels/{channel_id}/messages")).header("Authorization", format!("Bot {token}")).json(&SendMessage { content: &content }).send().await.map_err(|error| error.to_string())?;
-    if !response.status().is_success() { return Err(format!("Discord REST request failed with HTTP {}", response.status())); }
-    let item = response.json::<ApiMessage>().await.map_err(|error| error.to_string())?;
+    let content = content.trim();
+    if content.is_empty() || content.chars().count() > 2000 { return Err("Message must contain between 1 and 2000 characters".to_string()); }
+    let item = request::<ApiMessage>(reqwest::Method::POST, &format!("/channels/{channel_id}/messages"), Some(serde_json::json!(SendMessage { content }))).await?;
     Ok(DiscordMessage { id: item.id, channel_id: item.channel_id, author: item.author.username, body: item.content, timestamp: item.timestamp })
 }
 
 #[tauri::command]
 pub async fn discord_gateway_connect() -> Result<String, String> {
     let token = secrets::read_bot_token()?;
-    let (mut socket, _) = connect_async(GATEWAY_URL).await.map_err(|error| error.to_string())?;
+    tauri::async_runtime::spawn(async move { gateway_loop(token).await; });
+    Ok("Gateway reconnect loop started".to_string())
+}
+
+async fn gateway_loop(token: String) {
+    let mut attempt: u32 = 0;
+    loop {
+        let result = gateway_session(&token).await;
+        match result {
+            Ok(()) => {
+                attempt = 0;
+                println!("[discord-gateway] status=closed");
+            }
+            Err(status) => {
+                println!("[discord-gateway] status={status}");
+                if matches!(status.as_str(), "authentication_failed" | "disallowed_intents") {
+                    break;
+                }
+            }
+        }
+        attempt = attempt.saturating_add(1);
+        let delay = (2_u64.saturating_pow(attempt.min(5))).min(30);
+        tokio::time::sleep(Duration::from_secs(delay)).await;
+    }
+}
+
+async fn gateway_session(token: &str) -> Result<(), String> {
+    let (mut socket, _) = connect_async(GATEWAY_URL).await.map_err(|_| "connect_failed".to_string())?;
     let hello = socket.next().await.ok_or_else(|| "Gateway closed before Hello".to_string())?.map_err(|error| error.to_string())?;
-    if !matches!(hello, WsMessage::Text(_)) { return Err("Gateway returned an invalid Hello payload".to_string()); }
+    let hello = match hello { WsMessage::Text(payload) => serde_json::from_str::<GatewayHello>(&payload).map_err(|_| "Gateway Hello payload was invalid".to_string())?, _ => return Err("Gateway returned an invalid Hello payload".to_string()) };
+    if hello.op != 10 || hello.d.heartbeat_interval == 0 { return Err("Gateway Hello did not provide a valid heartbeat interval".to_string()); }
     let identify = serde_json::json!({ "op": 2, "d": { "token": token, "intents": 513, "properties": { "os": "windows", "browser": "record", "device": "record" } } });
     socket.send(WsMessage::Text(identify.to_string().into())).await.map_err(|error| error.to_string())?;
-    Ok("Gateway Identify sent".to_string())
+    let interval = hello.d.heartbeat_interval;
+    println!("[discord-gateway] status=identified");
+    let mut heartbeat = tokio::time::interval(Duration::from_millis(interval));
+    let mut sequence: Option<u64> = None;
+    loop {
+            tokio::select! {
+                _ = heartbeat.tick() => {
+                    if socket.send(WsMessage::Text(serde_json::json!({ "op": 1, "d": sequence }).to_string().into())).await.is_err() {
+                        return Err("heartbeat_failed".to_string());
+                    }
+                    println!("[discord-gateway] status=heartbeat_sent");
+                }
+                message = socket.next() => {
+                    match message {
+                        Some(Ok(WsMessage::Text(payload))) => {
+                            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&payload) {
+                                if let Some(next) = value.get("s").and_then(|value| value.as_u64()) {
+                                    sequence = Some(next);
+                                }
+                                match value.get("op").and_then(|op| op.as_u64()) {
+                                    Some(9) => return Err("invalid_session".to_string()),
+                                    Some(11) => println!("[discord-gateway] status=heartbeat_ack"),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        Some(Ok(WsMessage::Close(frame))) => {
+                            if let Some(frame) = frame {
+                                return Err(match u16::from(frame.code) {
+                                    4004 => "authentication_failed".to_string(),
+                                    4014 => "disallowed_intents".to_string(),
+                                    _ => "closed".to_string(),
+                                });
+                            }
+                            return Err("closed".to_string());
+                        }
+                        Some(Err(_)) | None => {
+                            return Err("closed".to_string());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
 }
