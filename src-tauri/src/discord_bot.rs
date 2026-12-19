@@ -19,6 +19,8 @@ pub struct DiscordServer { pub id: String, pub name: String, pub icon: Option<St
 
 #[derive(Debug, Serialize)]
 pub struct DiscordChannel { pub id: String, pub name: String, pub kind: u8, pub parent_id: Option<String>, pub position: i32 }
+#[derive(Debug, Serialize)]
+pub struct DiscordServerSettings { pub id: String, pub name: String, pub description: Option<String>, pub icon: Option<String>, pub verification_level: u8, pub default_message_notifications: u8 }
 
 #[derive(Debug, Serialize)]
 pub struct DiscordMessage { pub id: String, pub channel_id: String, pub author: String, pub body: String, pub timestamp: String }
@@ -29,9 +31,13 @@ pub struct DiscordRole { pub id: String, pub name: String, pub color: u32, pub p
 
 #[derive(Debug, Deserialize)]
 struct ApiServer { id: String, name: String, icon: Option<String> }
+#[derive(Debug, Deserialize)]
+struct ApiServerSettings { id: String, name: String, description: Option<String>, icon: Option<String>, verification_level: u8, default_message_notifications: u8 }
 
 #[derive(Debug, Deserialize)]
 struct ApiChannel { id: String, name: String, #[serde(rename = "type")] kind: u8, parent_id: Option<String>, position: i32 }
+
+fn channel_from_api(item: ApiChannel) -> DiscordChannel { DiscordChannel { id: item.id, name: item.name, kind: item.kind, parent_id: item.parent_id, position: item.position } }
 
 #[derive(Debug, Deserialize)]
 struct ApiUser { id: String, username: String }
@@ -138,9 +144,41 @@ pub async fn discord_list_servers() -> Result<Vec<DiscordServer>, String> {
 
 #[tauri::command]
 pub async fn discord_list_channels(server_id: String) -> Result<Vec<DiscordChannel>, String> {
-    let mut channels = get::<Vec<ApiChannel>>(&format!("/guilds/{server_id}/channels")).await?.into_iter().map(|item| DiscordChannel { id: item.id, name: item.name, kind: item.kind, parent_id: item.parent_id, position: item.position }).collect::<Vec<_>>();
+    let mut channels = get::<Vec<ApiChannel>>(&format!("/guilds/{server_id}/channels")).await?.into_iter().map(channel_from_api).collect::<Vec<_>>();
     channels.sort_by_key(|channel| (channel.parent_id.is_some(), channel.position));
     Ok(channels)
+}
+
+#[tauri::command]
+pub async fn discord_create_channel(server_id: String, name: String, kind: u8, parent_id: Option<String>, topic: Option<String>, rate_limit_per_user: Option<u16>) -> Result<DiscordChannel, String> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 100 { return Err("Channel name must contain between 1 and 100 characters".to_string()); }
+    let channel = request::<ApiChannel>(reqwest::Method::POST, &format!("/guilds/{server_id}/channels"), Some(serde_json::json!({"name": name, "type": kind, "parent_id": parent_id, "topic": topic, "rate_limit_per_user": rate_limit_per_user}))).await?;
+    Ok(channel_from_api(channel))
+}
+
+#[tauri::command]
+pub async fn discord_update_channel(channel_id: String, name: Option<String>, kind: Option<u8>, parent_id: Option<String>, position: Option<i32>, topic: Option<String>, rate_limit_per_user: Option<u16>) -> Result<DiscordChannel, String> {
+    let channel = request::<ApiChannel>(reqwest::Method::PATCH, &format!("/channels/{channel_id}"), Some(serde_json::json!({"name": name, "type": kind, "parent_id": parent_id, "position": position, "topic": topic, "rate_limit_per_user": rate_limit_per_user}))).await?;
+    Ok(channel_from_api(channel))
+}
+
+#[tauri::command]
+pub async fn discord_delete_channel(channel_id: String) -> Result<(), String> {
+    request::<serde_json::Value>(reqwest::Method::DELETE, &format!("/channels/{channel_id}"), None).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn discord_get_server_settings(server_id: String) -> Result<DiscordServerSettings, String> {
+    let server = get::<ApiServerSettings>(&format!("/guilds/{server_id}")).await?;
+    Ok(DiscordServerSettings { id: server.id, name: server.name, description: server.description, icon: server.icon, verification_level: server.verification_level, default_message_notifications: server.default_message_notifications })
+}
+
+#[tauri::command]
+pub async fn discord_update_server_settings(server_id: String, name: Option<String>, description: Option<String>, verification_level: Option<u8>, default_message_notifications: Option<u8>) -> Result<DiscordServerSettings, String> {
+    let server = request::<ApiServerSettings>(reqwest::Method::PATCH, &format!("/guilds/{server_id}"), Some(serde_json::json!({"name": name, "description": description, "verification_level": verification_level, "default_message_notifications": default_message_notifications}))).await?;
+    Ok(DiscordServerSettings { id: server.id, name: server.name, description: server.description, icon: server.icon, verification_level: server.verification_level, default_message_notifications: server.default_message_notifications })
 }
 
 #[tauri::command]
