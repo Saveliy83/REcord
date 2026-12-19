@@ -7,7 +7,7 @@
   import ChannelManagementPanel from '../components/ChannelManagementPanel.svelte';
   import { servers, createAppStore } from '../stores/app.svelte';
   const app = createAppStore();
-  let showManagement = $state(false); let showMembers = $state(true); let notice = $state(""); let searchOpen = $state(false);
+  let showManagement = $state(false); let showMembers = $state(true); let notice = $state(""); let searchOpen = $state(false); let searchQuery = $state("");
   $effect(() => {
     const refresh = () => { void app.refreshDiscordData().catch(() => undefined); };
     window.addEventListener('record:bot-token-updated', refresh);
@@ -21,17 +21,18 @@
   <div class="workspace-grid">
     <ServerRail servers={app.servers} activeServerId={app.activeServerId} onSelect={app.selectServer} onAdd={() => notice = 'Добавление сервера выполняется через Discord Developer Portal.'} />
     <ChannelSidebar server={app.activeServer} channels={app.channels} providerName={app.providerName} providerError={app.providerError} onRefresh={() => app.refreshDiscordData()} onManage={() => (showManagement = true)} onProfile={() => notice = 'Профиль бота управляется через токен и настройки Discord.'} activeChannelId={app.activeChannelId} onSelect={(id) => (app.activeChannelId = id)} />
-    <ChatPanel channel={app.activeChannel} messages={app.messages} draft={app.draft} perfMode={app.perfMode} onDraft={(value) => (app.draft = value)} onSend={app.sendMessage} onToggle={app.togglePerformance} onSearch={() => searchOpen = !searchOpen} onNotifications={() => notice = 'Уведомления для текущего канала включены.'} onMembers={() => showMembers = !showMembers} onAttach={() => notice = 'Вложения пока доступны через Discord API отдельно.'} />
+    <ChatPanel channel={app.activeChannel} messages={app.messages} draft={app.draft} perfMode={app.perfMode} searchQuery={searchQuery} onDraft={(value) => (app.draft = value)} onSend={app.sendMessage} onToggle={app.togglePerformance} onSearch={() => searchOpen = !searchOpen} onNotifications={() => notice = 'Уведомления для текущего канала включены.'} onMembers={() => showMembers = !showMembers} onAttach={() => notice = 'Вложения пока доступны через Discord API отдельно.'} />
     <aside class="context-column"><MemberSidebar members={app.members} visible={showMembers} onHide={() => showMembers = false} /><div class="context-auth"><BotTokenPanel /></div></aside>
   </div>
   {#if searchOpen}
     <div class="quick-popover panel">
-      <label>Поиск по сообщениям<input autofocus placeholder="Введите текст" /></label>
-      <button onclick={() => searchOpen = false}>Закрыть</button>
+      <label>Поиск по сообщениям<input value={searchQuery} oninput={(event) => searchQuery = event.currentTarget.value} placeholder="Введите текст" /></label>
+      <button onclick={() => { searchOpen = false; searchQuery = ""; }}>Закрыть</button>
     </div>
   {/if}
   {#if notice}<button class="toast" onclick={() => notice = ''}>{notice} ×</button>{/if}
 </div>
+
 
 
 
