@@ -6,7 +6,7 @@
   import BotTokenPanel from '../components/BotTokenPanel.svelte';
   import ChannelManagementPanel from '../components/ChannelManagementPanel.svelte';
   import { servers, createAppStore } from '../stores/app.svelte';
-  import { deleteDiscordMessage } from '../services/discord';
+  import { deleteDiscordMessage, editDiscordMessage, pinDiscordMessage } from '../services/discord';
   const app = createAppStore();
   let showManagement = $state(false); let showMembers = $state(true); let notice = $state(""); let searchOpen = $state(false); let searchQuery = $state("");
   $effect(() => {
@@ -33,6 +33,7 @@
   {/if}
   {#if notice}<button class="toast" onclick={() => notice = ''}>{notice} ×</button>{/if}
 </div>
+
 
 
 
