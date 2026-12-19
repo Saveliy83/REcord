@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Server } from '../types/chat';
   import { t } from '../i18n/i18n.svelte';
-  let { servers, activeServerId, onSelect }: { servers: Server[]; activeServerId: string; onSelect: (id: string) => void } = $props();
+  let { servers, activeServerId, onSelect, onAdd }: { servers: Server[]; activeServerId: string; onSelect: (id: string) => void; onAdd: () => void } = $props();
 </script>
 <aside class="server-rail panel" aria-label={t('servers')}>
   <div class="brand-mark" aria-label="REcord">R</div><div class="rail-divider"></div>
@@ -10,5 +10,6 @@
       {server.icon}{#if server.unreadCount > 0}<span class="unread-dot">{server.unreadCount}</span>{/if}
     </button>
   {/each}
-  <button class="add-button" aria-label={t('addServer')}>+</button>
+  <button class="add-button" aria-label={t('addServer')} onclick={onAdd}>+</button>
 </aside>
+
