@@ -7,7 +7,7 @@
   import ChannelManagementPanel from '../components/ChannelManagementPanel.svelte';
   import { servers, createAppStore } from '../stores/app.svelte';
   const app = createAppStore();
-  let showManagement = $state(false); let showMembers = $state(true); let notice = $state(\"\"); let searchOpen = $state(false);
+  let showManagement = $state(false); let showMembers = $state(true); let notice = $state(""); let searchOpen = $state(false);
   $effect(() => {
     const refresh = () => { void app.refreshDiscordData().catch(() => undefined); };
     window.addEventListener('record:bot-token-updated', refresh);
@@ -25,6 +25,7 @@
     <aside class="context-column"><MemberSidebar members={app.members} visible={showMembers} /><div class="context-auth"><BotTokenPanel /></div></aside>
   </div>
 </div>
+
 
 
 
