@@ -2,8 +2,9 @@
   import type { Channel, Server } from '../types/chat';
   import { createDiscordChannel, deleteDiscordChannel, getDiscordServerSettings, updateDiscordChannel, updateDiscordServerSettings } from '../services/discord';
   let { server, channels, activeChannel, onChanged }: { server: Server; channels: Channel[]; activeChannel: Channel; onChanged: () => void } = $props();
-  let name = $state(activeChannel.name); let topic = $state(''); let slowmode = $state(0); let parentId = $state(activeChannel.parentId ?? '');
-  let serverName = $state(server.name); let description = $state(''); let verification = $state(0); let notice = $state(''); let busy = $state(false);
+  let name = $state(''); let topic = $state(''); let slowmode = $state(0); let parentId = $state('');
+  let serverName = $state(''); let description = $state(''); let verification = $state(0); let notice = $state(''); let busy = $state(false);
+  $effect(() => { name = activeChannel.name; parentId = activeChannel.parentId ?? ''; serverName = server.name; });
   const categories = $derived(channels.filter((channel) => channel.kind === 'category'));
   async function editChannel() { busy = true; notice = ''; try { await updateDiscordChannel(activeChannel.id, { name, topic, parent_id: parentId || undefined, rate_limit_per_user: slowmode }); notice = 'Канал обновлён'; onChanged(); } catch (error) { notice = String(error); } finally { busy = false; } }
   async function createChannel() { busy = true; notice = ''; try { await createDiscordChannel(server.id, { name: name || 'новый-канал', kind: 0, parent_id: parentId || undefined, topic, rate_limit_per_user: slowmode }); notice = 'Канал создан'; onChanged(); } catch (error) { notice = String(error); } finally { busy = false; } }
@@ -19,3 +20,5 @@
     <div><h3>Сервер</h3><label>Название<input bind:value={serverName} maxlength="100" /></label><label>Описание<textarea bind:value={description} maxlength="120" rows="3"></textarea></label><label>Уровень проверки<select bind:value={verification}><option value={0}>Нет</option><option value={1}>Низкий</option><option value={2}>Средний</option><option value={3}>Высокий</option><option value={4}>Самый высокий</option></select></label><button onclick={saveServer} disabled={busy}>Сохранить сервер</button></div>
   </div>{#if notice}<p class="management-notice">{notice}</p>{/if}
 </section>
+
+
