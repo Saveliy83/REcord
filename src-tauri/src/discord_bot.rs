@@ -21,6 +21,8 @@ pub struct DiscordChannel { pub id: String, pub name: String, pub kind: u8, pub 
 
 #[derive(Debug, Serialize)]
 pub struct DiscordMessage { pub id: String, pub channel_id: String, pub author: String, pub body: String, pub timestamp: String }
+#[derive(Debug, Serialize)]
+pub struct DiscordMember { pub id: String, pub name: String, pub online: bool }
 
 #[derive(Debug, Deserialize)]
 struct ApiServer { id: String, name: String, icon: Option<String> }
@@ -33,6 +35,8 @@ struct ApiUser { username: String }
 
 #[derive(Debug, Deserialize)]
 struct ApiMessage { id: String, channel_id: String, author: ApiUser, content: String, timestamp: String }
+#[derive(Debug, Deserialize)]
+struct ApiMember { user: Option<ApiUser>, nick: Option<String> }
 
 #[derive(Debug, Deserialize)]
 struct GatewayHello { op: u8, d: GatewayHelloData }
@@ -141,6 +145,13 @@ pub async fn discord_list_messages(channel_id: String, limit: Option<u8>) -> Res
 }
 
 #[tauri::command]
+pub async fn discord_list_members(server_id: String, limit: Option<u16>) -> Result<Vec<DiscordMember>, String> {
+    let amount = limit.unwrap_or(1000).clamp(1, 1000);
+    let members = get::<Vec<ApiMember>>(&format!("/guilds/{server_id}/members?limit={amount}")).await?;
+    Ok(members.into_iter().filter_map(|member| member.user.map(|user| DiscordMember { id: user.username.clone(), name: member.nick.unwrap_or(user.username), online: false })).collect())
+}
+
+#[tauri::command]
 pub async fn discord_send_message(channel_id: String, content: String) -> Result<DiscordMessage, String> {
     let content = content.trim();
     if content.is_empty() || content.chars().count() > 2000 { return Err("Message must contain between 1 and 2000 characters".to_string()); }
@@ -182,7 +193,9 @@ async fn gateway_session(token: &str) -> Result<(), String> {
     let hello = socket.next().await.ok_or_else(|| "Gateway closed before Hello".to_string())?.map_err(|error| error.to_string())?;
     let hello = match hello { WsMessage::Text(payload) => serde_json::from_str::<GatewayHello>(&payload).map_err(|_| "Gateway Hello payload was invalid".to_string())?, _ => return Err("Gateway returned an invalid Hello payload".to_string()) };
     if hello.op != 10 || hello.d.heartbeat_interval == 0 { return Err("Gateway Hello did not provide a valid heartbeat interval".to_string()); }
-    let identify = serde_json::json!({ "op": 2, "d": { "token": token, "intents": 513, "properties": { "os": "windows", "browser": "record", "device": "record" } } });
+    // GUILDS (1) + GUILD_MESSAGES (512) + MESSAGE_CONTENT (32768).
+    // GUILDS + GUILD_MEMBERS + GUILD_PRESENCES + GUILD_MESSAGES + MESSAGE_CONTENT.
+    let identify = serde_json::json!({ "op": 2, "d": { "token": token, "intents": 33539, "properties": { "os": "windows", "browser": "record", "device": "record" } } });
     socket.send(WsMessage::Text(identify.to_string().into())).await.map_err(|error| error.to_string())?;
     let interval = hello.d.heartbeat_interval;
     println!("[discord-gateway] status=identified");

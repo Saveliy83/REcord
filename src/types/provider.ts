@@ -11,4 +11,5 @@ export interface ChatProvider {
   listChannels(serverId: string): Promise<Channel[]>;
   listMessages(channelId: string): Promise<Message[]>;
   sendMessage(channelId: string, body: string): Promise<Message>;
+  listMembers?(serverId: string): Promise<Array<{ id: string; name: string; online: boolean }>>;
 }

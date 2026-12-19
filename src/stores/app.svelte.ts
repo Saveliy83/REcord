@@ -23,6 +23,7 @@ export function createAppStore() {
   let theme = $state<RecordTheme>(initialTheme);
   applyTheme(initialTheme);
   let messages = $state<Message[]>([]);
+  let members = $state<Array<{ id: string; name: string; online: boolean }>>([]);
 
   async function loadDiscordData() {
     providerError = '';
@@ -34,6 +35,7 @@ export function createAppStore() {
     const firstServer = remoteServers[0];
     activeServerId = firstServer.id;
     const remoteChannels = await discordBotProvider.listChannels(firstServer.id);
+    members = await discordBotProvider.listMembers?.(firstServer.id) ?? [];
     serverChannels = { [firstServer.id]: remoteChannels };
     const firstChannel = remoteChannels.find((channel) => channel.kind === 'text');
     if (firstChannel) {
@@ -111,6 +113,7 @@ export function createAppStore() {
     get perfMode() { return perfMode; },
     togglePerformance() { perfMode = perfMode === 'eco' ? 'normal' : 'eco'; persistSettings(); },
     get messages() { return messages; },
+    get members() { return members; },
     sendMessage,
   };
 }
