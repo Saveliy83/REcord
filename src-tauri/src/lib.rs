@@ -37,6 +37,9 @@ pub fn run() {
             discord_bot::discord_list_roles,
             discord_bot::discord_update_role,
             discord_bot::discord_send_message,
+            discord_bot::discord_edit_message,
+            discord_bot::discord_delete_message,
+            discord_bot::discord_pin_message,
             discord_bot::discord_gateway_connect
         ])
         .run(tauri::generate_context!())

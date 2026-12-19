@@ -215,6 +215,27 @@ pub async fn discord_send_message(channel_id: String, content: String) -> Result
 }
 
 #[tauri::command]
+pub async fn discord_edit_message(channel_id: String, message_id: String, content: String) -> Result<DiscordMessage, String> {
+    let content = content.trim();
+    if content.is_empty() || content.chars().count() > 2000 { return Err("Message must contain between 1 and 2000 characters".to_string()); }
+    let item = request::<ApiMessage>(reqwest::Method::PATCH, &format!("/channels/{channel_id}/messages/{message_id}"), Some(serde_json::json!({"content": content}))).await?;
+    Ok(DiscordMessage { id: item.id, channel_id: item.channel_id, author: item.author.username, body: item.content, timestamp: item.timestamp })
+}
+
+#[tauri::command]
+pub async fn discord_delete_message(channel_id: String, message_id: String) -> Result<(), String> {
+    request::<serde_json::Value>(reqwest::Method::DELETE, &format!("/channels/{channel_id}/messages/{message_id}"), None).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn discord_pin_message(channel_id: String, message_id: String, pinned: bool) -> Result<(), String> {
+    let method = if pinned { reqwest::Method::PUT } else { reqwest::Method::DELETE };
+    request::<serde_json::Value>(method, &format!("/channels/{channel_id}/pins/{message_id}"), None).await?;
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn discord_gateway_connect(app: AppHandle) -> Result<String, String> {
     let token = secrets::read_bot_token()?;
     tauri::async_runtime::spawn(async move { gateway_loop(token, app).await; });
