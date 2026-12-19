@@ -135,6 +135,7 @@ time { color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-
 .member-heading { min-height: 64px; padding: 0 16px; border-bottom: 1px solid var(--hairline); }
 .member-heading .section-label { padding: 0; }
 .member-group { padding: 20px 12px; }
+.member-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .group-label { display: block; padding: 0 4px 8px; }
 .member { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 4px; }
 .member .avatar { width: 32px; height: 32px; border-radius: 9px; font-size: 11px; }
