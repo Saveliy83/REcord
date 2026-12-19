@@ -3,6 +3,6 @@
   <div class="member-heading"><span class="section-label">{t('members')}</span><button class="icon-button" aria-label={t('hideMembers')}>×</button></div>
   <div class="member-list">
     <div class="member-group"><span class="group-label">{t('online')} — {members.filter((member) => member.online).length}</span>{#each members.filter((member) => member.online) as member}<div class="member"><div class="avatar avatar-blue">{member.name.slice(0, 1).toUpperCase()}</div><div><strong>{member.name}</strong><span>{t('online')}</span></div><i class="online"></i></div>{/each}</div>
-    <div class="member-group"><span class="group-label">Не в сети — {members.filter((member) => !member.online).length}</span>{#each members.filter((member) => !member.online) as member}<div class="member"><div class="avatar avatar-blue">{member.name.slice(0, 1).toUpperCase()}</div><div><strong>{member.name}</strong><span>Не в сети</span></div></div>{/each}</div>
+    <div class="member-group"><span class="group-label">Не в сети — {members.filter((member) => !member.online).length}</span>{#each members.filter((member) => !member.online) as member}<div class="member"><div class="avatar avatar-blue">{member.name.slice(0, 1).toUpperCase()}</div><div><strong>{member.name}</strong><span>{member.status === 'offline' ? 'Не в сети' : member.status}</span></div></div>{/each}</div>
   </div>
 </aside>

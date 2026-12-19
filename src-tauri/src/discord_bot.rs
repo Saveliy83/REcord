@@ -6,6 +6,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
+use tauri::{AppHandle, Emitter};
 
 use crate::secrets;
 
@@ -22,7 +23,9 @@ pub struct DiscordChannel { pub id: String, pub name: String, pub kind: u8, pub 
 #[derive(Debug, Serialize)]
 pub struct DiscordMessage { pub id: String, pub channel_id: String, pub author: String, pub body: String, pub timestamp: String }
 #[derive(Debug, Serialize)]
-pub struct DiscordMember { pub id: String, pub name: String, pub online: bool }
+pub struct DiscordMember { pub id: String, pub name: String, pub online: bool, pub status: String }
+#[derive(Debug, Serialize)]
+pub struct DiscordRole { pub id: String, pub name: String, pub color: u32, pub position: i32, pub permissions: String, pub managed: bool }
 
 #[derive(Debug, Deserialize)]
 struct ApiServer { id: String, name: String, icon: Option<String> }
@@ -31,12 +34,14 @@ struct ApiServer { id: String, name: String, icon: Option<String> }
 struct ApiChannel { id: String, name: String, #[serde(rename = "type")] kind: u8, parent_id: Option<String>, position: i32 }
 
 #[derive(Debug, Deserialize)]
-struct ApiUser { username: String }
+struct ApiUser { id: String, username: String }
 
 #[derive(Debug, Deserialize)]
 struct ApiMessage { id: String, channel_id: String, author: ApiUser, content: String, timestamp: String }
 #[derive(Debug, Deserialize)]
 struct ApiMember { user: Option<ApiUser>, nick: Option<String> }
+#[derive(Debug, Deserialize)]
+struct ApiRole { id: String, name: String, color: u32, position: i32, permissions: String, managed: bool }
 
 #[derive(Debug, Deserialize)]
 struct GatewayHello { op: u8, d: GatewayHelloData }
@@ -148,7 +153,19 @@ pub async fn discord_list_messages(channel_id: String, limit: Option<u8>) -> Res
 pub async fn discord_list_members(server_id: String, limit: Option<u16>) -> Result<Vec<DiscordMember>, String> {
     let amount = limit.unwrap_or(1000).clamp(1, 1000);
     let members = get::<Vec<ApiMember>>(&format!("/guilds/{server_id}/members?limit={amount}")).await?;
-    Ok(members.into_iter().filter_map(|member| member.user.map(|user| DiscordMember { id: user.username.clone(), name: member.nick.unwrap_or(user.username), online: false })).collect())
+    Ok(members.into_iter().filter_map(|member| member.user.map(|user| DiscordMember { id: user.id, name: member.nick.unwrap_or(user.username), online: false, status: "offline".to_string() })).collect())
+}
+
+#[tauri::command]
+pub async fn discord_list_roles(server_id: String) -> Result<Vec<DiscordRole>, String> {
+    Ok(get::<Vec<ApiRole>>(&format!("/guilds/{server_id}/roles")).await?.into_iter().map(|role| DiscordRole { id: role.id, name: role.name, color: role.color, position: role.position, permissions: role.permissions, managed: role.managed }).collect())
+}
+
+#[tauri::command]
+pub async fn discord_update_role(server_id: String, role_id: String, name: Option<String>, color: Option<u32>, permissions: Option<String>) -> Result<DiscordRole, String> {
+    let body = serde_json::json!({ "name": name, "color": color, "permissions": permissions });
+    let role = request::<ApiRole>(reqwest::Method::PATCH, &format!("/guilds/{server_id}/roles/{role_id}"), Some(body)).await?;
+    Ok(DiscordRole { id: role.id, name: role.name, color: role.color, position: role.position, permissions: role.permissions, managed: role.managed })
 }
 
 #[tauri::command]
@@ -160,16 +177,16 @@ pub async fn discord_send_message(channel_id: String, content: String) -> Result
 }
 
 #[tauri::command]
-pub async fn discord_gateway_connect() -> Result<String, String> {
+pub async fn discord_gateway_connect(app: AppHandle) -> Result<String, String> {
     let token = secrets::read_bot_token()?;
-    tauri::async_runtime::spawn(async move { gateway_loop(token).await; });
+    tauri::async_runtime::spawn(async move { gateway_loop(token, app).await; });
     Ok("Gateway reconnect loop started".to_string())
 }
 
-async fn gateway_loop(token: String) {
+async fn gateway_loop(token: String, app: AppHandle) {
     let mut attempt: u32 = 0;
     loop {
-        let result = gateway_session(&token).await;
+        let result = gateway_session(&token, &app).await;
         match result {
             Ok(()) => {
                 attempt = 0;
@@ -188,7 +205,7 @@ async fn gateway_loop(token: String) {
     }
 }
 
-async fn gateway_session(token: &str) -> Result<(), String> {
+async fn gateway_session(token: &str, app: &AppHandle) -> Result<(), String> {
     let (mut socket, _) = connect_async(GATEWAY_URL).await.map_err(|_| "connect_failed".to_string())?;
     let hello = socket.next().await.ok_or_else(|| "Gateway closed before Hello".to_string())?.map_err(|error| error.to_string())?;
     let hello = match hello { WsMessage::Text(payload) => serde_json::from_str::<GatewayHello>(&payload).map_err(|_| "Gateway Hello payload was invalid".to_string())?, _ => return Err("Gateway returned an invalid Hello payload".to_string()) };
@@ -219,6 +236,11 @@ async fn gateway_session(token: &str) -> Result<(), String> {
                                 match value.get("op").and_then(|op| op.as_u64()) {
                                     Some(9) => return Err("invalid_session".to_string()),
                                     Some(11) => println!("[discord-gateway] status=heartbeat_ack"),
+                                    Some(0) if value.get("t").and_then(|event| event.as_str()) == Some("PRESENCE_UPDATE") => {
+                                        if let (Some(user_id), Some(status)) = (value.pointer("/d/user/id").and_then(|v| v.as_str()), value.pointer("/d/status").and_then(|v| v.as_str())) {
+                                            let _ = app.emit("discord-presence-update", serde_json::json!({ "userId": user_id, "status": status, "online": status != "offline" }));
+                                        }
+                                    }
                                     _ => {}
                                 }
                             }

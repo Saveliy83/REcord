@@ -29,6 +29,8 @@ pub fn run() {
             discord_bot::discord_list_channels,
             discord_bot::discord_list_messages,
             discord_bot::discord_list_members,
+            discord_bot::discord_list_roles,
+            discord_bot::discord_update_role,
             discord_bot::discord_send_message,
             discord_bot::discord_gateway_connect
         ])

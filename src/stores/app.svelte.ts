@@ -5,6 +5,7 @@ import { cacheMessage, loadCachedMessages } from '../services/storage';
 import { getLocale, setLocale, type Locale } from '../i18n/i18n.svelte';
 import { hasBotToken } from '../services/secrets';
 import { discordBotProvider } from '../services/discordProvider';
+import { listen } from '@tauri-apps/api/event';
 
 export const servers: Server[] = [];
 export const channels: Channel[] = [];
@@ -23,7 +24,13 @@ export function createAppStore() {
   let theme = $state<RecordTheme>(initialTheme);
   applyTheme(initialTheme);
   let messages = $state<Message[]>([]);
-  let members = $state<Array<{ id: string; name: string; online: boolean }>>([]);
+  let members = $state<Array<{ id: string; name: string; online: boolean; status: string }>>([]);
+
+  void listen<{ userId: string; status: string; online: boolean }>('discord-presence-update', (event) => {
+    const update = event.payload;
+    const member = members.find((item) => item.id === update.userId);
+    if (member) { member.online = update.online; member.status = update.status; }
+  });
 
   async function loadDiscordData() {
     providerError = '';
