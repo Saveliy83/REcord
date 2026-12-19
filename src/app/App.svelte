@@ -24,6 +24,13 @@
     <ChatPanel channel={app.activeChannel} messages={app.messages} draft={app.draft} perfMode={app.perfMode} onDraft={(value) => (app.draft = value)} onSend={app.sendMessage} onToggle={app.togglePerformance} onSearch={() => searchOpen = !searchOpen} onNotifications={() => notice = 'Уведомления для текущего канала включены.'} onMembers={() => showMembers = !showMembers} onAttach={() => notice = 'Вложения пока доступны через Discord API отдельно.'} />
     <aside class="context-column"><MemberSidebar members={app.members} visible={showMembers} onHide={() => showMembers = false} /><div class="context-auth"><BotTokenPanel /></div></aside>
   </div>
+  {#if searchOpen}
+    <div class="quick-popover panel">
+      <label>Поиск по сообщениям<input autofocus placeholder="Введите текст" /></label>
+      <button onclick={() => searchOpen = false}>Закрыть</button>
+    </div>
+  {/if}
+  {#if notice}<button class="toast" onclick={() => notice = ''}>{notice} ×</button>{/if}
 </div>
 
 
