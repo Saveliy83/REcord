@@ -9,6 +9,7 @@
   import { deleteDiscordMessage, editDiscordMessage, pinDiscordMessage } from '../services/discord';
   const app = createAppStore();
   let showManagement = $state(false); let showMembers = $state(true); let notice = $state(""); let searchOpen = $state(false); let searchQuery = $state("");
+  async function deleteMessage(id: string) { if (!confirm('Удалить сообщение?')) return; try { await deleteDiscordMessage(app.activeChannelId, id); notice = 'Сообщение удалено'; await app.refreshDiscordData(); } catch (error) { notice = error instanceof Error ? error.message : String(error); } }
   $effect(() => {
     const refresh = () => { void app.refreshDiscordData().catch(() => undefined); };
     window.addEventListener('record:bot-token-updated', refresh);
